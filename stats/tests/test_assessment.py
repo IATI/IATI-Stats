@@ -131,7 +131,11 @@ def test_availability():
     "category_numbers,category_number_out,category_out",
     [
         ([3, 3, 3, 3], 3, "excellent"),
-        ([0, 1, 2, 3], 0, "needs_improvement"),
+        ([3, 3, 3, 2], 2, "very_good"),
+        ([1, 1, 1, 0], 1, "good"),
+        ([3, 3, 0, 0], 0, "needs_improvement"),
+        ([0, 1, 2, 3], 1, "good"),
+        ([0, 0, 1, 3], 0, "needs_improvement"),
         ([1, 2, 1, 2], 1, "good"),
         ([0, 0, 0, 0], 0, "needs_improvement"),
         ([2, 2, 2, 3], 2, "very_good"),

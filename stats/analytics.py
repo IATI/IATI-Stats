@@ -3048,7 +3048,15 @@ class PublisherWithHistoryStats(object):
             "timeliness": self._assessment_new_timeliness(),
             "availability": self._assessment_new_availability(),
         }
-        overall_category_number = min(x["category_number"] for x in dimensions.values() if x is not None)
+        category_numbers = [x["category_number"] for x in dimensions.values() if x is not None]
+        if all(n == 3 for n in category_numbers):
+            overall_category_number = 3
+        elif len([n for n in category_numbers if n >= 2]) >= 3:
+            overall_category_number = 2
+        elif len([n for n in category_numbers if n >= 1]) >= 3:
+            overall_category_number = 1
+        else:
+            overall_category_number = 0
         return {
             "dimensions": dimensions,
             "overall": {

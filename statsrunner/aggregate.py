@@ -4,6 +4,8 @@ import decimal
 import inspect
 import json
 import os
+import sys
+import traceback
 from collections import defaultdict
 
 import statsrunner
@@ -97,12 +99,28 @@ def aggregate(args):
         base_folder = os.path.join(args.output, "aggregated-file")
     total = copy.deepcopy(blank)
     folders = os.listdir(base_folder)
+
+    datasets_by_reporting_org = defaultdict(list)
     if args.reporting_orgs_metadata:
         with open(args.reporting_orgs_metadata) as fp:
+            reporting_orgs_metadata = json.load(fp)
             # Add missing reporting orgs by looking the metadata file
             # This happens if the bulk data service has excluded all datasets for this reporting org
-            reporting_org_short_names = {ro["short_name"] for ro in json.load(fp).get("reporting_orgs")}
+            reporting_org_short_names = {ro["short_name"] for ro in reporting_orgs_metadata.get("reporting_orgs")}
+            reporting_orgs_by_short_name = {
+                ro["short_name"]: ro for ro in reporting_orgs_metadata.get("reporting_orgs")
+            }
             folders = sorted(list(set(folders) | reporting_org_short_names))
+        dataset_metadata_path = os.path.join(os.path.dirname(args.reporting_orgs_metadata), "datasets-full.json")
+        if os.path.exists(dataset_metadata_path):
+            with open(dataset_metadata_path) as fp:
+                datasets_metadata = json.load(fp)
+                for dataset in datasets_metadata.get("datasets", []):
+                    if "reporting_org_short_name" in dataset:
+                        datasets_by_reporting_org[dataset["reporting_org_short_name"]].append(dataset)
+    else:
+        reporting_orgs_by_short_name = {}
+
     for folder in folders:
         publisher_total = copy.deepcopy(blank)
 
@@ -131,10 +149,19 @@ def aggregate(args):
         publisher_stats.aggregated = publisher_total
         publisher_stats.folder = folder
         publisher_stats.today = args.today
+        # Reporting Org (publisher) level metadata
+        publisher_stats.metadata = reporting_orgs_by_short_name.get(folder)
+        # Dataset level metadata for all the datasets this Reporting Org publishes
+        publisher_stats.datasets = datasets_by_reporting_org.get(folder)
         for name, function in inspect.getmembers(publisher_stats, predicate=inspect.ismethod):
             if not statsrunner.shared.use_stat(publisher_stats, name):
                 continue
-            publisher_total[name] = function()
+            try:
+                publisher_total[name] = function()
+            except KeyboardInterrupt:
+                exit()
+            except Exception:
+                traceback.print_exc(file=sys.stdout)
 
         dict_sum_inplace(total, publisher_total)
         for aggregate_name, aggregate in publisher_total.items():
@@ -163,3 +190,54 @@ def aggregate(args):
                 value = aggregate[publisher]
                 with open(filename, "w") as fp:
                     json.dump(value, fp, indent=2, default=decimal_default)
+
+
+GITOUT_DIR = os.environ.get("GITOUT_DIR") or "gitout"
+
+
+def aggregate_publisher_with_history(args):
+    import importlib
+
+    stats_module = importlib.import_module(args.stats_module)
+    blank = make_blank(stats_module)
+
+    base_folder = os.path.join(args.output, "aggregated-publisher")
+    folders = os.listdir(base_folder)
+    for folder in folders:
+        publisher_total = copy.deepcopy(blank)
+        for jsonfile in os.listdir(os.path.join(base_folder, folder)):
+            with open(os.path.join(base_folder, folder, jsonfile)) as jsonfp:
+                stats_json = json.load(jsonfp, parse_float=decimal.Decimal)
+                publisher_total[jsonfile[:-5]] = stats_json
+
+        publisher = folder
+        gitout_publisher_total = {}
+        gitout_publisher_folder = os.path.join(GITOUT_DIR, "gitaggregate-publisher-dated", publisher)
+        for jsonfile in os.listdir(gitout_publisher_folder):
+            with open(os.path.join(gitout_publisher_folder, jsonfile)) as jsonfp:
+                stats_json = json.load(jsonfp, parse_float=decimal.Decimal)
+                gitout_publisher_total[jsonfile[:-5]] = stats_json
+
+        publisher_stats = stats_module.PublisherWithHistoryStats()
+        publisher_stats.aggregated = publisher_total
+        publisher_stats.gitaggregated = gitout_publisher_total
+        publisher_stats.folder = folder
+        publisher_stats.today = args.today
+        publisher_over_time_total = {}
+        for name, function in inspect.getmembers(publisher_stats, predicate=inspect.ismethod):
+            if not statsrunner.shared.use_stat(publisher_stats, name):
+                continue
+            try:
+                publisher_over_time_total[name] = function()
+            except KeyboardInterrupt:
+                exit()
+            except Exception:
+                traceback.print_exc(file=sys.stdout)
+
+        for aggregate_name, aggregate in publisher_over_time_total.items():
+            try:
+                os.mkdir(os.path.join(args.output, "aggregated-publisher", folder))
+            except OSError:
+                pass
+            with open(os.path.join(args.output, "aggregated-publisher", folder, aggregate_name + ".json"), "w") as fp:
+                json.dump(common.sort_keys(aggregate), fp, indent=2, default=decimal_default)

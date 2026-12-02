@@ -19,6 +19,7 @@ def test_gherkin_titles(major_version):
     activity_stats = MockActivityStats(major_version)
     activity_stats.element = etree.fromstring("""
         <iati-activity>
+            <activity-status code="2" />
         </iati-activity>
     """)
     gherkin_dict = activity_stats.gherkin_tests()
@@ -28,6 +29,7 @@ def test_gherkin_titles(major_version):
     activity_stats = MockActivityStats(major_version)
     activity_stats.element = etree.fromstring("""
         <iati-activity>
+            <activity-status code="2" />
             <title>
                 <narrative>Title</narrative>
             </title>
@@ -40,6 +42,7 @@ def test_gherkin_titles(major_version):
     activity_stats = MockActivityStats(major_version)
     activity_stats.element = etree.fromstring("""
         <iati-activity>
+            <activity-status code="2" />
             <title>
                 <narrative>Title with at least 10 characters</narrative>
             </title>
@@ -63,20 +66,44 @@ def test_gherkin_skip(major_version):
     activity_stats = MockActivityStats(major_version)
     activity_stats.element = etree.fromstring("""
         <iati-activity>
+            <activity-status code="2" />
         </iati-activity>
     """)
     gherkin_dict = activity_stats.gherkin_tests()
     assert "3.3_traceability" not in gherkin_dict
 
 
-def test_gherkin_threshold():
-    activity_stats = MockActivityStats(major_version="2")
+@pytest.mark.parametrize("major_version", ["1", "2"])
+def test_gherkin_current(major_version):
+    # Current
+    activity_stats = MockActivityStats(major_version)
+    activity_stats.element = etree.fromstring("""
+        <iati-activity>
+            <activity-status code="2" />
+        </iati-activity>
+    """)
+    gherkin_dict = activity_stats.gherkin_tests()
+    assert gherkin_dict["2.4_title"]["Title is present"] == {"True": 0, "False": 1, "None": 0}
+
+    # Not current
+    activity_stats = MockActivityStats(major_version)
     activity_stats.element = etree.fromstring("""
         <iati-activity>
         </iati-activity>
     """)
     gherkin_dict = activity_stats.gherkin_tests()
-    assert gherkin_dict["4.8.2_conditions"]["Conditions document"] == {"True": 0, "False": 0, "None": 1}
+    assert gherkin_dict["2.4_title"]["Title is present"] == {"True": 0, "False": 0, "None": 1}
+
+
+def test_gherkin_threshold():
+    activity_stats = MockActivityStats(major_version="2")
+    activity_stats.element = etree.fromstring("""
+        <iati-activity>
+            <activity-status code="2" />
+        </iati-activity>
+    """)
+    gherkin_dict = activity_stats.gherkin_tests()
+    assert gherkin_dict["4.8_documents"]["Conditions document is present"] == {"True": 0, "False": 0, "None": 1}
 
     activity_stats = MockActivityStats(major_version="2")
     activity_stats.element = etree.fromstring("""
@@ -90,7 +117,7 @@ def test_gherkin_threshold():
         </iati-activity>
     """)
     gherkin_dict = activity_stats.gherkin_tests()
-    assert gherkin_dict["4.8.2_conditions"]["Conditions document"] == {"True": 0, "False": 1, "None": 0}
+    assert gherkin_dict["4.8_documents"]["Conditions document is present"] == {"True": 0, "False": 1, "None": 0}
 
     activity_stats = MockActivityStats(major_version="2")
     activity_stats.element = etree.fromstring("""
@@ -105,4 +132,23 @@ def test_gherkin_threshold():
         </iati-activity>
     """)
     gherkin_dict = activity_stats.gherkin_tests()
-    assert gherkin_dict["4.8.2_conditions"]["Conditions document"] == {"True": 1, "False": 0, "None": 0}
+    assert gherkin_dict["4.8_documents"]["Conditions document is present"] == {"True": 1, "False": 0, "None": 0}
+
+
+def test_hierarchy_exclusions():
+    activity_stats = MockActivityStats(major_version="2")
+    activity_stats.element = etree.fromstring("""
+        <iati-activity hierarchy="1">
+            <activity-status code="2" />
+            <default-aid-type code="A01" />
+        </iati-activity>
+    """)
+    activity_stats.folder = "fcdo"
+    gherkin_dict = activity_stats.gherkin_tests()
+    gherkin_dict_with_hierarchy_exclusions = activity_stats.gherkin_tests_hierarchy_exclusions()
+    assert gherkin_dict["2.10_aid_type"]["Aid type is present"] == {"True": 1, "False": 0, "None": 0}
+    assert gherkin_dict_with_hierarchy_exclusions["2.10_aid_type"]["Aid type is present"] == {
+        "True": 0,
+        "False": 0,
+        "None": 1,
+    }

@@ -14,6 +14,7 @@ import re
 from collections import Counter, OrderedDict, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from statistics import mean
 
 import iatirulesets
 from bdd_tester import BDDTester
@@ -43,7 +44,7 @@ from stats.common.decorators import (
 GHERKIN_TESTS_PATH = "gherkin-tests"
 
 
-def load_gherkin_tests():
+def load_gherkin_tests(rm_current_step=False):
     """Load the index tests."""
     base_path = os.path.join(GHERKIN_TESTS_PATH, "test_definitions")
     step_definitions = os.path.join(base_path, "step_definitions.py")
@@ -53,17 +54,19 @@ def load_gherkin_tests():
     tests_by_feature = defaultdict(list)
     for feature_filepath in feature_filepaths:
         for test in tester.load_feature(feature_filepath).tests:
-            # Remove the current data condition from tests.
-            test.steps = [
-                x for x in test.steps if not (x.step_type == "given" and x.text == "the activity is current")
-            ]
+            if rm_current_step:
+                # Remove the current data condition from tests.
+                test.steps = [
+                    x for x in test.steps if not (x.step_type == "given" and x.text == "the activity is current")
+                ]
             feature_key = os.path.basename(feature_filepath).removesuffix(".feature")
             tests_by_feature[feature_key].append(test)
 
     return tests_by_feature
 
 
-gherkin_tests = load_gherkin_tests()
+gherkin_tests_unaltered = load_gherkin_tests()
+gherkin_tests_rm_current_step = load_gherkin_tests(rm_current_step=True)
 
 
 def load_gherkin_current_data_test():
@@ -245,6 +248,20 @@ with open("helpers/transparency_indicator/reference_spend_data.csv", "r") as csv
             "spend_data_error_reported": True if line[12] == "Y" else False,
             "DAC": True if "DAC" in line[3] else False,
         }
+
+
+# Import coverage data
+coverage_by_slug = json.load(open("helpers/coverage_by_slug.json"))
+
+# Import validator summary data
+validator_summary_precalc = json.load(open("helpers/validator_summary_precalc.json"))
+
+
+hierarchy_exclusions = defaultdict(dict)
+with open("hierarchy_exclusions.csv", "r") as csv_file:
+    reader = csv.DictReader(csv_file, delimiter=",")
+    for row in reader:
+        hierarchy_exclusions[row["reporting_org_short_name"]][row["feature_key"]] = row["hierarchy_excluded"]
 
 
 def element_to_count_dict(element, path, count_dict, count_multiple=False):
@@ -516,8 +533,7 @@ class CommonSharedElements(object):
             out[ruleset_name] = int(iatirulesets.test_ruleset_subelement(ruleset, self.element))
         return out
 
-    @memoize
-    def gherkin_tests(self):
+    def _gherkin_tests(self, gherkin_tests):
         result_dict_template = {"True": 0, "False": 0, "None": 0}
         out_template = defaultdict(lambda: defaultdict(lambda: copy.copy(result_dict_template)))
         if self.blank:
@@ -539,20 +555,27 @@ class CommonSharedElements(object):
                         out[feature_key][test.name][str(result)] = 1
             return out
 
+    @memoize
+    def gherkin_tests(self):
+        return self._gherkin_tests(gherkin_tests_unaltered)
+
+    def gherkin_tests_rm_current_step(self):
+        return self._gherkin_tests(gherkin_tests_rm_current_step)
+
+    @memoize
+    def gherkin_tests_hierarchy_exclusions(self):
+        out = copy.deepcopy(self.gherkin_tests())
+        if not self.blank and self.element.tag == "iati-activity":
+            for feature_key, hierarchy_excluded in hierarchy_exclusions.get(self.folder, {}).items():
+                if self.element.attrib.get("hierarchy") in hierarchy_excluded.split(";"):
+                    for test_name in out[feature_key]:
+                        out[feature_key][test_name] = {"True": 0, "False": 0, "None": 1}
+        return out
+
     @returns_number
     @memoize
     def gherkin_current(self):
         return int(bool(gherkin_current_data_test(self.element)))
-
-    @returns_numberdict
-    def gherkin_tests_current(self):
-        if self.element.tag == "iati-activity":
-            if self.gherkin_current():
-                return self.gherkin_tests()
-            else:
-                return {}
-        else:
-            return self.gherkin_tests()
 
 
 class ActivityStats(CommonSharedElements):
@@ -605,8 +628,8 @@ class ActivityStats(CommonSharedElements):
             "comprehensiveness_denominators",
             "comprehensiveness_denominator_default",
             "gherkin_tests",
+            "gherkin_tests_rm_current_step",
             "gherkin_current",
-            "gherkin_tests_current",
         ]:
             out[stat] = copy.deepcopy(getattr(self, stat)())
         if self.blank:
@@ -2100,6 +2123,18 @@ class ActivityStats(CommonSharedElements):
             out += 1
         return out
 
+    @returns_numberdict
+    def comprehensiveness_new_countries(self):
+        # https://github.com/IATI/IATI-Stats/issues/191#issuecomment-5978052580
+        if self._sum_commitments_and_disbursements() > 100_000:
+            return {code: 1 for code in self.element.xpath("recipient-country/@code")}
+        else:
+            return {}
+
+    @returns_numberdict
+    def comprehensiveness_new_countries_with_strategy_or_mou(self):
+        return {code: 1 for code in self.element.xpath('document-link[category/@code="A09"]/recipient-country/@code')}
+
 
 publisher_re = re.compile(r"(.*)\-[^\-]")
 
@@ -2514,6 +2549,26 @@ class PublisherStats(object):
         # See comment on by_publisher_id above
         return {self.folder: self.aggregated["iati_identifiers"]}
 
+    @no_aggregation
+    def coverage_dict_from_external_repo(self):
+        return coverage_by_slug["publishers"].get(self.folder)
+
+    @returns_numberdict
+    def validation_summary_precalc(self):
+        return validator_summary_precalc.get(self.folder, {})
+
+    @returns_numberdict
+    def download_errors_by_type(self):
+        out = defaultdict(int)
+        for dataset in self.datasets:
+            error_type = dataset.get("most_recent_get_attempt", {}).get("error_details", {}).get("error_type")
+            out[error_type] += 1
+        return out
+
+    @no_aggregation
+    def hierarchy_exclusions(self):
+        return hierarchy_exclusions.get(self.folder, {})
+
 
 class OrganisationFileStats(GenericFileStats):
     """Stats calculated for an IATI Organisation XML file."""
@@ -2543,6 +2598,33 @@ class OrganisationStats(CommonSharedElements):
     @returns_numberdict
     def elements_total(self):
         return element_to_count_dict(self.element, "iati-organisation", defaultdict(int), True)
+
+    @returns_numberdict
+    def comprehensiveness_new_countries_with_strategy_or_mou(self):
+        return {
+            code: 1
+            for code in self.element.xpath(
+                'document-link[category/@code="B03" or category/@code="B13"]/recipient-country/@code'
+            )
+        }
+
+    @returns_numberdictdict
+    def comprehensiveness_new_disaggregated_budgets(self):
+        out = defaultdict(lambda: defaultdict(int))
+        for budget in self.element.findall("recipient-country-budget"):
+            try:
+                country_code = budget.xpath("recipient-country/@code")[0]
+            except IndexError:
+                print("a")
+                continue
+            budget_end = iso_date(budget.find("period-end"))
+            for year in [1, 2, 3]:
+                future_date = self.today + timedelta(days=(365 * (year - 1)))
+                future_plus_oneyear = future_date + timedelta(days=365)
+                if budget_end >= future_date:
+                    if budget_end <= future_plus_oneyear:
+                        out[year][country_code] += 1
+        return out
 
 
 class AllDataStats(object):
@@ -2593,3 +2675,384 @@ class AllDataStats(object):
             for iati_identifier, count in iati_identifiers_counts.items():
                 out[publisher_id] += count
         return out
+
+
+class PublisherWithHistoryStats(object):
+    blank = False
+    now = datetime.now()  # TODO Add option to set this to date of git commit
+
+    @memoize
+    def _reporting_org_type(self):
+        reporting_org_type_dict = self.aggregated["codelist_values"].get(".//reporting-org/@type", {})
+        if reporting_org_type_dict:
+            return sorted(reporting_org_type_dict.items(), key=lambda x: x[1], reverse=True)[0][0]
+        else:
+            return None
+
+    def comprehensiveness_new_non_gherkin(self):
+        def stats_to_ratio(stats):
+            if not stats:
+                return None
+            try:
+                return stats["total_valid_refs"] / stats["total_orgs"]
+            except ZeroDivisionError:
+                return None
+
+        def divide_or_none(a, b):
+            try:
+                return a / b
+            except ZeroDivisionError:
+                return None
+
+        out = {
+            "1.5_country_strategy_or_mou": {
+                "Country Strategy or MOU": (
+                    mean(
+                        int(country in self.aggregated["comprehensiveness_new_countries_with_strategy_or_mou"])
+                        for country in self.aggregated["comprehensiveness_new_countries"]
+                    )
+                    if self.aggregated["comprehensiveness_new_countries"]
+                    else None
+                )
+            },
+            "1.8_country_budgets": {
+                f"Country budget available {year} year{"s" if year > 1 else ""} forward": (
+                    mean(
+                        int(
+                            country
+                            in self.aggregated["comprehensiveness_new_disaggregated_budgets"].get(str(year), {})
+                        )
+                        for country in self.aggregated["comprehensiveness_new_countries"]
+                    )
+                    if self.aggregated["comprehensiveness_new_countries"]
+                    else None
+                )
+                for year in [1, 2, 3]
+            },
+            "3.3_traceability": {
+                "Downward traceability": (
+                    (
+                        float(self.aggregated["traceable_sum_commitments_and_disbursements_by_publisher_id"] or 0)
+                        / float(
+                            self.aggregated["traceable_sum_commitments_and_disbursements_by_publisher_id_denominator"]
+                        )
+                        if self.aggregated["traceable_sum_commitments_and_disbursements_by_publisher_id_denominator"]
+                        else None
+                    )
+                    if self._reporting_org_type() in ["10", "11", "15", "30", "40", "60"]
+                    else None
+                ),
+                "Upward traceability": (
+                    divide_or_none(
+                        self.aggregated["comprehensiveness"].get("transaction_traceability", 0),
+                        self.aggregated["comprehensiveness_denominators"].get("transaction_traceability"),
+                    )
+                    if self._reporting_org_type()
+                    in ["21", "22", "23", "24", "30", "40", "70", "71", "72", "73", "80", "90"]
+                    else None
+                ),
+            },
+            "4.7_organisation_identifiers": {
+                "Implementing Org Transaction Valid Refs": stats_to_ratio(
+                    self.aggregated["implementing_org_transaction_stats"]
+                ),
+                "Receiver Org Transaction Valid Refs": stats_to_ratio(
+                    self.aggregated["receiver_org_transaction_stats"]
+                ),
+            },
+        }
+        return out
+
+    def comprehensiveness_new_test_ratios(self):
+        out = defaultdict(dict)
+        for gherkin_key, tests_dict in self.aggregated["gherkin_tests_hierarchy_exclusions"].items():
+            if gherkin_key == "current_data":
+                continue
+            for test_name, test_results in tests_dict.items():
+                try:
+                    out[gherkin_key][test_name] = test_results["True"] / (test_results["True"] + test_results["False"])
+                except ZeroDivisionError:
+                    out[gherkin_key][test_name] = None
+        out.update(self.comprehensiveness_new_non_gherkin())
+        return out
+
+    def comprehensiveness_new_by_component(self):
+        out = {}
+
+        components = {}
+        base_path = os.path.join(GHERKIN_TESTS_PATH, "test_definitions")
+        for dirname in os.listdir(base_path):
+            if not os.path.isdir(os.path.join(base_path, dirname)):
+                continue
+            substrs = dirname.split("_")
+            if len(substrs) == 2:
+                component_number, compontent_string = substrs
+                components[component_number] = compontent_string
+
+        feature_ratios_by_compontent = defaultdict(list)
+        for key, test_ratio_dict in self.comprehensiveness_new_test_ratios().items():
+            test_ratios = [ratio for ratio in test_ratio_dict.values() if ratio is not None]
+            if test_ratios:
+                feature_ratios_by_compontent[key.split(".")[0]].append(mean(test_ratios))
+
+        for component_number, component_string in components.items():
+            if component_number in feature_ratios_by_compontent:
+                out[component_string] = mean(feature_ratios_by_compontent[component_number])
+            else:
+                out[component_string] = 0
+
+        return out
+
+    @memoize
+    def frequency(self):
+        agg = self.gitaggregated
+        today = self.now.date()
+        publisher = self.folder
+
+        def parse_iso_date(d):
+            """Parse a string representation of a date into a datetime object"""
+            try:
+                return date(int(d[:4]), int(d[5:7]), int(d[8:10]))
+            except (ValueError, TypeError):
+                return None
+
+        def previous_months_generator(d):
+            """Returns a generator object with the previous month for a given datetime object"""
+            year = d.year
+            month = d.month
+            for i in range(0, 12):
+                month -= 1
+                if month <= 0:
+                    year -= 1
+                    month = 12
+                yield year, month
+
+        # Store lists of previous months
+        previous_months = [
+            "{}-{}".format(year, str(month).zfill(2)) for year, month in previous_months_generator(today)
+        ]
+        previous_months_reversed = list(reversed(previous_months))
+
+        # Store the current month as a string
+        this_month = "{}-{}".format(today.year, str(today.month).zfill(2))
+
+        # Store a list of the past 12 months from today
+        previous_month_days = [today - relativedelta(months=x) for x in range(13)]
+        previous_year_days = [today - relativedelta(years=x) for x in range(6)]
+
+        # Store the current month and year numbers
+        this_month_number = self.now.month
+        this_year = self.now.year
+
+        # Skip to the next publisher if there is no data for 'most_recent_transaction_date' for this publisher
+        if "most_recent_transaction_date" not in agg:
+            return {}
+
+        # Skip if this publisher appears in the list of publishers who have since changed their Registry ID
+        if publisher in get_registry_id_matches().keys():
+            return {}
+
+        updates_per_month = defaultdict(int)
+        previous_transaction_date = date(1, 1, 1)
+
+        # Find the most recent transaction date and parse into a datetime object
+        for gitdate, transaction_date_str in sorted(agg["most_recent_transaction_date"].items()):
+            transaction_date = parse_iso_date(transaction_date_str)
+
+            # If transaction date has increased
+            if transaction_date is not None and transaction_date > previous_transaction_date:
+                previous_transaction_date = transaction_date
+                updates_per_month[gitdate[:7]] += 1
+
+        # Find the first date that this publisher made data available, and parse into a datetime object
+        first_published_string = sorted(agg["most_recent_transaction_date"])[0]
+        first_published = parse_iso_date(first_published_string)
+
+        # Implement the assessment logic on https://analytics.codeforiati.org/timeliness.html#h_assesment
+
+        if first_published >= previous_month_days[3]:
+            # This is a publisher of less than 3 months
+            first_published_band = "Less than 3 months ago"
+            frequency = "Annual"
+        elif first_published >= previous_month_days[6]:
+            # This is a publisher of less than 6 months
+            first_published_band = "3-6 months ago"
+            if all([x in updates_per_month for x in previous_months[:3]]):
+                frequency = "Monthly"
+            else:
+                frequency = "Annual"
+        elif first_published >= previous_month_days[12]:
+            # This is a publisher of less than 12 months
+            first_published_band = "6-12 months ago"
+            if [x in updates_per_month for x in previous_months[:6]].count(True) >= 4:
+                frequency = "Monthly"
+            elif any([x in updates_per_month for x in previous_months[:3]]) and any(
+                [x in updates_per_month for x in previous_months[3:6]]
+            ):
+                frequency = "Quarterly"
+            else:
+                frequency = "Annual"
+        else:
+            if first_published >= previous_year_days[3]:
+                first_published_band = "1-3 years ago"
+            elif first_published >= previous_year_days[5]:
+                first_published_band = "3-5 years ago"
+            else:
+                first_published_band = "More than 5 years ago"
+            # This is a publisher of 1 year or more
+            if ([x in updates_per_month for x in previous_months[:12]].count(True) >= 7) and (
+                [x in updates_per_month for x in previous_months[:2]].count(True) >= 1
+            ):
+                # Data updated in 7 or more of past 12 full months AND data updated at least once in last 2 full months.
+                frequency = "Monthly"
+            elif ([x in updates_per_month for x in previous_months[:12]].count(True) >= 3) and (
+                [x in updates_per_month for x in previous_months[:4]].count(True) >= 1
+            ):
+                # Data updated in 3 or more of past 12 full months AND data updated at least once in last 4 full months.
+                frequency = "Quarterly"
+            elif any([x in updates_per_month for x in previous_months[:6]]) and any(
+                [x in updates_per_month for x in previous_months[6:12]]
+            ):
+                # There has been an update in 2 of the last 6 month periods
+                frequency = "Six-Monthly"
+            elif any([x in updates_per_month for x in previous_months[:12]]):
+                # There has been an update in 1 of the last 12 months
+                frequency = "Annual"
+            else:
+                # There has been an update in none of the last 12 months
+                frequency = "Less than Annual"
+
+        return {
+            "updates_per_month": updates_per_month,
+            "frequency": frequency,
+            "first_published_band": first_published_band,
+            "previous_months": previous_months_reversed,
+            "this_month_year": this_month,
+            "this_month": this_month_number,
+            "this_year": this_year,
+        }
+
+    def frequency_old(self):
+        return self.frequency()
+
+    categories_by_number = {0: "needs_improvement", 1: "good", 2: "very_good", 3: "excellent"}
+
+    def _assessment_new_individual_component(self, thresholds, score):
+        for category_number, threshold in enumerate(thresholds):
+            if not score or score < threshold:
+                break
+        else:
+            category_number += 1
+        return {
+            "category_number": category_number,
+            "category": self.categories_by_number[category_number],
+            "value": score,
+        }
+
+    def _assessment_new_by_component(self, thresholds_by_component, scores_by_component):
+        """
+
+        thresholds_by_component should be a dictionary where the keys are component names, and the values are lists of
+        where the thresholds lie, from smallest to highest.
+
+        The category_number is calculated as the index of the largest threshold the value is smaller than.
+        If a value is larger than all thresholds, the score is the length of the list.
+
+        e.g. for thresholds [2, 4, 6], 5 would score 3, 7 would score 4.
+
+        The overall category number is the smallest of all the compontents, ie. the category is the worst performing of
+        the components.
+
+        """
+        out = {"components": {}}
+        for component, thresholds in thresholds_by_component.items():
+            score = scores_by_component.get(component)
+            out["components"][component] = self._assessment_new_individual_component(thresholds, score)
+        dimension_category_number = min(component["category_number"] for component in out["components"].values())
+        out["category_number"] = dimension_category_number
+        out["category"] = self.categories_by_number[dimension_category_number]
+        return out
+
+    def _assessment_new_comprehensiveness(self):
+        thresholds_by_component = {
+            "basic": [0.9, 0.95, 0.99],
+            "organisation": [0.4, 0.6, 0.75],
+            "financials": [0.6, 0.7, 0.9],
+            "advanced": [0.0, 0.6, 0.8],
+        }
+        return self._assessment_new_by_component(thresholds_by_component, self.comprehensiveness_new_by_component())
+
+    def _assessment_new_coverage(self):
+        thresholds_by_component = {
+            "coverage": [0.4, 0.6, 0.8],
+            "disaggregation": [2.0, 3.0, 3.0],
+        }
+        scores_by_component = {
+            # Can't use get default here, because sometimes the key exists, but the value is actually None
+            "coverage": ((self.aggregated.get("coverage_dict_from_external_repo") or {}).get("coverage") or {}).get(
+                "coverage"
+            ),
+            "disaggregation": (
+                (self.aggregated.get("coverage_dict_from_external_repo") or {}).get("disaggregation") or {}
+            ).get("quarters_per_year"),
+        }
+        if scores_by_component["coverage"] is None or scores_by_component["disaggregation"] is None:
+            return None
+        return self._assessment_new_by_component(thresholds_by_component, scores_by_component)
+
+    def _assessment_new_timeliness(self):
+        def frequency_score(frequency):
+            if frequency is None:
+                frequency = "Less than Annual"
+            return list(reversed(["Monthly", "Quarterly", "Six-Monthly", "Annual", "Less than Annual"])).index(
+                frequency
+            )
+
+        def timelag_score(timelag):
+            if timelag is None:
+                timelag = "More than one year"
+            return list(reversed(["One month", "A quarter", "Six months", "One year", "More than one year"])).index(
+                timelag
+            )
+
+        thresholds_by_component = {
+            "frequency": [3, 4, 4],
+            "timelag": [3, 4, 4],
+        }
+        scores_by_component = {
+            "frequency": frequency_score(self.frequency()["frequency"]),
+            "timelag": timelag_score(self.aggregated["timelag"]),
+        }
+        return self._assessment_new_by_component(thresholds_by_component, scores_by_component)
+
+    def _assessment_new_availability(self):
+        thresholds_by_component = {
+            "downloadable": [True, True, True],
+            "no_critical": [True, True, True],
+            "no_error": [True, True, True],
+        }
+        scores_by_component = {
+            "downloadable": not bool(self.aggregated["download_errors_by_type"].keys() - {"null"}),
+            "no_critical": not bool(self.aggregated["validation_summary_precalc"].get("critical")),
+            "no_error": not bool(
+                self.aggregated["validation_summary_precalc"].get("critical")
+                or self.aggregated["validation_summary_precalc"].get("error")
+            ),
+        }
+        return self._assessment_new_by_component(thresholds_by_component, scores_by_component)
+
+    def assessment_new(self):
+        dimensions = {
+            "comprehensiveness": self._assessment_new_comprehensiveness(),
+            "coverage": self._assessment_new_coverage(),
+            "timeliness": self._assessment_new_timeliness(),
+            "availability": self._assessment_new_availability(),
+        }
+        overall_category_number = min(x["category_number"] for x in dimensions.values() if x is not None)
+        return {
+            "dimensions": dimensions,
+            "overall": {
+                "category_number": overall_category_number,
+                "category": self.categories_by_number[overall_category_number],
+            },
+        }

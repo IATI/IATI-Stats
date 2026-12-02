@@ -45,6 +45,15 @@ def calculate_stats():
     parser_aggregate.add_argument("--reporting-orgs-metadata", help="reporting orgs metadata", default=None)
     parser_aggregate.set_defaults(func=statsrunner.aggregate.aggregate)
 
+    parser_aggregate_with_history = subparsers.add_parser(
+        "aggregate-with-history",
+        help="Run extra aggregation step that has access to the directory in the $GITOUT_DIR environment variable. This can be run after statsrunner/gitaggregate-publisher.py so that we can have per publisher stats that depend on the history of other stats.",
+    )
+    parser_aggregate_with_history.add_argument(
+        "--reporting-orgs-metadata", help="reporting orgs metadata", default=None
+    )
+    parser_aggregate_with_history.set_defaults(func=statsrunner.aggregate.aggregate_publisher_with_history)
+
     parser_invert = subparsers.add_parser(
         "invert", help="'invert' the aggregated JSON. ie. produce JSON that lists publishers and files with each value"
     )

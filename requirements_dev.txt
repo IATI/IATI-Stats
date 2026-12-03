@@ -24,6 +24,8 @@ coverage[toml]==7.17.5
     #   pytest-cov
 coveralls==4.1.0
     # via -r requirements_dev.in
+fancycompleter==0.11.1
+    # via pdbpp
 flake8==7.5.0
     # via
     #   -r requirements_dev.in
@@ -70,6 +72,8 @@ packaging==26.3
     #   pytest
 pathspec==1.1.1
     # via black
+pdbpp==0.12.1
+    # via -r requirements_dev.in
 platformdirs==4.14.8
     # via black
 pluggy==1.7.0
@@ -86,8 +90,11 @@ pyflakes==4.1.0
     # via flake8
 pygments==2.21.0
     # via
+    #   pdbpp
     #   pytest
     #   rich
+pyrepl==0.11.5
+    # via fancycompleter
 pytest==9.2.0
     # via
     #   -r requirements_dev.in

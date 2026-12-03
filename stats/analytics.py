@@ -2973,14 +2973,18 @@ class PublisherWithHistoryStats(object):
         out["category"] = self.categories_by_number[dimension_category_number]
         return out
 
-    def _assessment_new_comprehensiveness(self):
-        thresholds_by_component = {
-            "basic": [0.9, 0.95, 0.99],
-            "organisation": [0.4, 0.6, 0.75],
-            "financials": [0.6, 0.7, 0.9],
+    def _assessment_new_comprehensiveness_thresholds(self):
+        return {
+            "basic": [0.8, 0.9, 0.95],
+            "financials": [0.5, 0.7, 0.9],
             "advanced": [0.0, 0.6, 0.8],
+            "organisation": [0.0, 0.6, 0.75],
         }
-        return self._assessment_new_by_component(thresholds_by_component, self.comprehensiveness_new_by_component())
+
+    def _assessment_new_comprehensiveness(self):
+        return self._assessment_new_by_component(
+            self._assessment_new_comprehensiveness_thresholds(), self.comprehensiveness_new_by_component()
+        )
 
     def _assessment_new_coverage(self):
         thresholds_by_component = {
@@ -3015,31 +3019,71 @@ class PublisherWithHistoryStats(object):
                 timelag
             )
 
-        thresholds_by_component = {
-            "frequency": [3, 4, 4],
-            "timelag": [3, 4, 4],
-        }
+        coverage_dict = (self.aggregated.get("coverage_dict_from_external_repo") or {}).get("coverage") or {}
+        if (coverage_dict.get("reference_value_usd") or coverage_dict.get("iati_spending_usd") or 0) >= 50_000_000:
+            thresholds_by_component = {
+                "frequency": [2, 3, 4],
+                "timelag": [2, 3, 4],
+            }
+        else:
+            thresholds_by_component = {
+                "frequency": [1, 3, 4],
+                "timelag": [1, 3, 4],
+            }
         scores_by_component = {
             "frequency": frequency_score(self.frequency()["frequency"]),
             "timelag": timelag_score(self.aggregated["timelag"]),
         }
-        return self._assessment_new_by_component(thresholds_by_component, scores_by_component)
+        out = {"components": {}}
+        for component, thresholds in thresholds_by_component.items():
+            score = scores_by_component.get(component)
+            out["components"][component] = self._assessment_new_individual_component(thresholds, score)
+        if (
+            out["components"]["frequency"]["category_number"] >= 3
+            and out["components"]["timelag"]["category_number"] >= 3
+        ):
+            dimension_category_number = 3
+        elif (
+            out["components"]["frequency"]["category_number"] >= 2
+            or out["components"]["timelag"]["category_number"] >= 2
+        ):
+            dimension_category_number = 2
+        elif (
+            out["components"]["frequency"]["category_number"] >= 1
+            or out["components"]["timelag"]["category_number"] >= 1
+        ):
+            dimension_category_number = 1
+        else:
+            dimension_category_number = 0
+        out["category_number"] = dimension_category_number
+        out["category"] = self.categories_by_number[dimension_category_number]
+        return out
 
-    def _assessment_new_availability(self):
-        thresholds_by_component = {
+    def _assessment_new_availability_thresholds(self):
+        return {
             "downloadable": [True, True, True],
             "no_critical": [True, True, True],
-            "no_error": [True, True, True],
+            "no_error": [0.5, 0.9, 1],
         }
+
+    def _assessment_new_availability(self):
+        vsp = self.aggregated["validation_summary_precalc"]
+        if vsp and "documents_with_error" in vsp and "documents" in vsp:
+            no_error = 1 - (vsp["documents_with_error"] / vsp["documents"])
+        else:
+            no_error = 1
         scores_by_component = {
             "downloadable": not bool(self.aggregated["download_errors_by_type"].keys() - {"null"}),
             "no_critical": not bool(self.aggregated["validation_summary_precalc"].get("critical")),
-            "no_error": not bool(
-                self.aggregated["validation_summary_precalc"].get("critical")
-                or self.aggregated["validation_summary_precalc"].get("error")
-            ),
+            "no_error": no_error,
         }
-        return self._assessment_new_by_component(thresholds_by_component, scores_by_component)
+        return self._assessment_new_by_component(self._assessment_new_availability_thresholds(), scores_by_component)
+
+    def assessment_new_thresholds(self):
+        return {
+            "comprehensiveness": self._assessment_new_comprehensiveness_thresholds(),
+            "availability": self._assessment_new_availability_thresholds(),
+        }
 
     def assessment_new(self):
         dimensions = {

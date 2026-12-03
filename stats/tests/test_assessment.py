@@ -66,14 +66,14 @@ def test_comprehensiveness():
     pwhs.comprehensiveness_new_by_component = MagicMock(
         return_value={
             "advanced": 0.35714285714285715,
-            "basic": 0.9743589743589743,
+            "basic": 0.9443589743589743,
             "financials": 0.6666666666666666,
             "organisation": 0.9444444444444444,
         }
     )
     assert pwhs._assessment_new_comprehensiveness() == {
         "components": {
-            "basic": {"category_number": 2, "category": "very_good", "value": 0.9743589743589743},
+            "basic": {"category_number": 2, "category": "very_good", "value": 0.9443589743589743},
             "organisation": {"category_number": 3, "category": "excellent", "value": 0.9444444444444444},
             "financials": {"category_number": 1, "category": "good", "value": 0.6666666666666666},
             "advanced": {"category_number": 1, "category": "good", "value": 0.35714285714285715},
@@ -89,42 +89,162 @@ def test_coverage():
     pass
 
 
-def test_timeliness_frequency():
-    for frequency, assessment in [
-        ("Monthly", "excellent"),
-        ("Quarterly", "good"),
-        ("Six-Monthly", "needs_improvement"),
-        ("Annual", "needs_improvement"),
-        ("Less than Annual", "needs_improvement"),
-    ]:
-        pwhs = PublisherWithHistoryStats()
-        pwhs.frequency = MagicMock(return_value={"frequency": frequency})
-        pwhs.aggregated = {"timelag": "One month"}
-        ant = pwhs._assessment_new_timeliness()
-        assert ant["category"] == assessment
-        assert ant["components"]["frequency"]["category"] == assessment
+@pytest.mark.parametrize(
+    "frequency,assessment,reference_value_usd,iati_spending_usd",
+    [
+        ("Monthly", "excellent", None, None),
+        ("Quarterly", "very_good", None, None),
+        ("Six-Monthly", "good", None, None),
+        ("Annual", "good", None, None),
+        ("Annual", "good", 0, None),
+        ("Annual", "good", None, 0),
+        ("Less than Annual", "needs_improvement", None, None),
+    ],
+)
+def test_timeliness_frequency(frequency, assessment, reference_value_usd, iati_spending_usd):
+    pwhs = PublisherWithHistoryStats()
+    pwhs.frequency = MagicMock(return_value={"frequency": frequency})
+    pwhs.aggregated = {
+        "coverage_dict_from_external_repo": {
+            "coverage": {"reference_value_usd": reference_value_usd, "iati_spending_usd": iati_spending_usd}
+        },
+        "timelag": "One month",
+    }
+    ant = pwhs._assessment_new_timeliness()
+    assert ant["components"]["frequency"]["category"] == assessment
 
 
-def test_timeliness_timelag():
-    for timelag, assessment in [
-        ("One month", "excellent"),
-        ("A quarter", "good"),
-        ("Six months", "needs_improvement"),
-        ("One year", "needs_improvement"),
-        ("More than one year", "needs_improvement"),
-    ]:
-        pwhs = PublisherWithHistoryStats()
-        pwhs.frequency = MagicMock(return_value={"frequency": "Monthly"})
-        pwhs.aggregated = {"timelag": timelag}
-        ant = pwhs._assessment_new_timeliness()
-        assert ant["category"] == assessment
-        assert ant["components"]["timelag"]["category"] == assessment
+@pytest.mark.parametrize(
+    "timelag,assessment,reference_value_usd,iati_spending_usd",
+    [
+        ("One month", "excellent", None, None),
+        ("A quarter", "very_good", None, None),
+        ("Six months", "good", None, None),
+        ("One year", "good", None, None),
+        ("One year", "good", 0, None),
+        ("One year", "good", None, 0),
+        ("One year", "needs_improvement", 50_000_000, 1),
+        ("One year", "needs_improvement", None, 50_000_000),
+        ("One year", "needs_improvement", 100_000_000, 1),
+        ("One year", "needs_improvement", None, 100_000_000),
+        ("More than one year", "needs_improvement", None, None),
+    ],
+)
+def test_timeliness_timelag(timelag, assessment, reference_value_usd, iati_spending_usd):
+    pwhs = PublisherWithHistoryStats()
+    pwhs.frequency = MagicMock(return_value={"frequency": "Monthly"})
+    pwhs.aggregated = {
+        "coverage_dict_from_external_repo": {
+            "coverage": {"reference_value_usd": reference_value_usd, "iati_spending_usd": iati_spending_usd}
+        },
+        "timelag": timelag,
+    }
+    ant = pwhs._assessment_new_timeliness()
+    assert ant["components"]["timelag"]["category"] == assessment
 
 
-def test_availability():
-    # TODO
-    # pwhs = PublisherWithHistoryStats()
-    pass
+@pytest.mark.parametrize(
+    "frequency,timelag,assessment,reference_value_usd,iati_spending_usd",
+    [
+        ("Monthly", "One month", "excellent", None, None),
+        # Excellent is the 1 score where one of Monthly/One month is not sufficient
+        ("Quarterly", "One month", "very_good", None, None),
+        ("Monthly", "A quarter", "very_good", None, None),
+        ("Quarterly", "A quarter", "very_good", None, None),
+        ("Less than Annual", "A quarter", "very_good", None, None),
+        ("Quarterly", "More than one year", "very_good", None, None),
+        ("Six-Monthly", "Six months", "good", None, None),
+        ("Less than Annual", "Six months", "good", None, None),
+        ("Six-Monthly", "More than one year", "good", None, None),
+        # Spending threshold shouldn't affect how these combine
+        ("Less than Annual", "Six months", "good", 50_000_000, None),
+        ("Six-Monthly", "More than one year", "good", 50_000_000, None),
+        ("Annual", "One year", "good", None, None),
+        ("Less than Annual", "One year", "good", None, None),
+        ("Annual", "More than one year", "good", None, None),
+        ("Annual", "One year", "needs_improvement", 50_000_000, None),
+        ("Less than Annual", "One year", "needs_improvement", 50_000_000, None),
+        ("Annual", "More than one year", "needs_improvement", 50_000_000, None),
+        ("Less than Annual", "More than one year", "needs_improvement", None, None),
+    ],
+)
+def test_timeliness_combined(frequency, timelag, assessment, reference_value_usd, iati_spending_usd):
+    pwhs = PublisherWithHistoryStats()
+    pwhs.frequency = MagicMock(return_value={"frequency": frequency})
+    pwhs.aggregated = {
+        "coverage_dict_from_external_repo": {
+            "coverage": {"reference_value_usd": reference_value_usd, "iati_spending_usd": iati_spending_usd}
+        },
+        "timelag": timelag,
+    }
+    ant = pwhs._assessment_new_timeliness()
+    assert ant["category"] == assessment
+
+
+def test_availability_critical():
+    pwhs = PublisherWithHistoryStats()
+    pwhs.aggregated = {
+        "validation_summary_precalc": {
+            "error": 0,
+            "warning": 1,
+            "advisory": 30,
+            "critical": 1,
+            "documents": 149,
+            "documents_with_error": 0,
+            "documents_with_critical": 1,
+        },
+        "download_errors_by_type": {"null": 149},
+    }
+    assert pwhs._assessment_new_availability() == {
+        "components": {
+            "downloadable": {"category_number": 3, "category": "excellent", "value": True},
+            "no_critical": {"category_number": 0, "category": "needs_improvement", "value": False},
+            "no_error": {"category_number": 3, "category": "excellent", "value": 1.0},
+        },
+        "category_number": 0,
+        "category": "needs_improvement",
+    }
+
+
+@pytest.mark.parametrize(
+    "documents_with_error,category_number,category",
+    [
+        (0, 3, "excellent"),
+        (5, 2, "very_good"),
+        (10, 2, "very_good"),
+        (30, 1, "good"),
+        (50, 1, "good"),
+        (51, 0, "needs_improvement"),
+        (100, 0, "needs_improvement"),
+    ],
+)
+def test_availability_error(documents_with_error, category_number, category):
+    pwhs = PublisherWithHistoryStats()
+    pwhs.aggregated = {
+        "validation_summary_precalc": {
+            "error": 1000,
+            "warning": 1,
+            "advisory": 30,
+            "critical": 0,
+            "documents": 100,
+            "documents_with_error": documents_with_error,
+            "documents_with_critical": 0,
+        },
+        "download_errors_by_type": {"null": 100},
+    }
+    assert pwhs._assessment_new_availability() == {
+        "components": {
+            "downloadable": {"category_number": 3, "category": "excellent", "value": True},
+            "no_critical": {"category_number": 3, "category": "excellent", "value": True},
+            "no_error": {
+                "category_number": category_number,
+                "category": category,
+                "value": 1 - documents_with_error / 100,
+            },
+        },
+        "category_number": category_number,
+        "category": category,
+    }
 
 
 @pytest.mark.parametrize(
@@ -158,3 +278,20 @@ def test_asssesment(category_numbers, category_number_out, category_out):
     pwhs._assessment_new_coverage.assert_called_with()
     pwhs._assessment_new_timeliness.assert_called_with()
     pwhs._assessment_new_availability.assert_called_with()
+
+
+def test_thresholds():
+    pwhs = PublisherWithHistoryStats()
+    pwhs.assessment_new_thresholds() == {
+        "comprehensiveness": {
+            "basic": [0.8, 0.9, 0.95],
+            "financials": [0.5, 0.7, 0.9],
+            "advanced": [0.0, 0.6, 0.8],
+            "organisation": [0.0, 0.6, 0.75],
+        },
+        "availability": {
+            "downloadable": [True, True, True],
+            "no_critical": [True, True, True],
+            "no_error": [0.5, 0.9, 1],
+        },
+    }

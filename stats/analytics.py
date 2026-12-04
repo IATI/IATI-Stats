@@ -2729,7 +2729,7 @@ class PublisherWithHistoryStats(object):
                 )
                 for year in [1, 2, 3]
             },
-            "3.3_traceability": {
+            "4.9_traceability": {
                 "Downward traceability": (
                     (
                         float(self.aggregated["traceable_sum_commitments_and_disbursements_by_publisher_id"] or 0)

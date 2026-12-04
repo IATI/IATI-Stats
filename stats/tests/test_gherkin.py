@@ -70,7 +70,7 @@ def test_gherkin_skip(major_version):
         </iati-activity>
     """)
     gherkin_dict = activity_stats.gherkin_tests()
-    assert "3.3_traceability" not in gherkin_dict
+    assert "4.9_traceability" not in gherkin_dict
 
 
 @pytest.mark.parametrize("major_version", ["1", "2"])

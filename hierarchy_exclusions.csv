@@ -49,3 +49,13 @@ millenniumchallenge,4.5_results,3
 millenniumchallenge,4.8_documents,3
 ec-intpa,3.2_disbursements_and_expenditures,1
 ec-intpa,3.4_project_budgets,1
+irishaid,2.7_dates,1
+irishaid,2.8_sector,1
+irishaid,2.10_aid_type,1
+irishaid,3.1_commitments,1
+irishaid,3.2_disbursements_and_expenditures,1
+irishaid,3.4_project_budgets,2
+irishaid,4.2_location,1
+irishaid,4.8_documents,2
+unhcr,3.1_commitments,1;2
+unhcr,3.2_disbursements_and_expenditures,1;2

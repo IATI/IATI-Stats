@@ -540,7 +540,7 @@ class CommonSharedElements(object):
             return out_template
         else:
             if self.element.tag == "iati-activity":
-                activity_value = self._sum_commitments_and_disbursements()
+                activity_value = self._roll_up_sum_commitments_and_disbursements()
             else:
                 activity_value = None
             out = out_template
@@ -637,6 +637,26 @@ class ActivityStats(CommonSharedElements):
         else:
             hierarchy = self.element.attrib.get("hierarchy")
             return {("1" if hierarchy is None else hierarchy): out}
+
+    def _roll_up_sum_commitments_and_disbursements(self):
+        def nested_iati_identifier_generator(iati_identifier):
+            yield iati_identifier
+            for child_activity in self.previous_pass_aggregated_publisher["child_activities_by_activity_id"].get(
+                iati_identifier, {}
+            ):
+                yield from nested_iati_identifier_generator(child_activity)
+
+        sum_ = sum(
+            self.previous_pass_aggregated_publisher["sum_commitments_and_disbursements_by_activity_id_usd"].get(
+                iati_identifier, 0
+            )
+            for iati_identifier in nested_iati_identifier_generator(self.iati_identifier())
+        )
+        return sum_
+
+    @returns_numberdict
+    def roll_up_sum_commitments_and_disbursements_by_activity_id_usd(self):
+        return {self.iati_identifier(): self._roll_up_sum_commitments_and_disbursements()}
 
     @returns_numberdict
     def _currencies(self):
@@ -855,10 +875,6 @@ class ActivityStats(CommonSharedElements):
             if period_start and period_end:
                 out[(period_end - period_start).days] += 1
         return out
-
-    def _transaction_year(self, transaction):
-        t_date = transaction_date(transaction)
-        return t_date.year if t_date else None
 
     def __spend_currency_year(self, transactions):
         out = defaultdict(lambda: defaultdict(Decimal))
@@ -1840,48 +1856,6 @@ class ActivityStats(CommonSharedElements):
             out[self._transaction_type_code(transaction)][self._transaction_year(transaction)] += 1
         return out
 
-    @returns_numberdictdictdict
-    def _sum_transactions_by_type_by_year(self):
-        out = defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
-        for transaction in self.element.findall("transaction"):
-            value = transaction.find("value")
-            if transaction.find("transaction-type") is not None and transaction.find("transaction-type").attrib.get(
-                "code"
-            ) in [
-                self._incoming_funds_code(),
-                self._commitment_code(),
-                self._disbursement_code(),
-                self._expenditure_code(),
-            ]:
-
-                # Set transaction_value if a value exists for this transaction. Else set to 0
-                try:
-                    transaction_value = 0 if (value is None or value.text is None) else Decimal(value.text)
-                    out[self._transaction_type_code(transaction)][get_currency(self, transaction)][
-                        self._transaction_year(transaction)
-                    ] += transaction_value
-                except InvalidOperation as e:
-                    print("Error {}: {}".format(self.context, e))
-        return out
-
-    @returns_numberdictdictdict
-    @memoize
-    def sum_transactions_by_type_by_year_usd(self):
-        out = defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
-
-        # Loop over the values in computed in _sum_transactions_by_type_by_year() and build a
-        # dictionary of USD values for the currency and year
-        for transaction_type, data in list(self._sum_transactions_by_type_by_year().items()):
-            for currency, years in list(data.items()):
-                for year, value in list(years.items()):
-                    # FIXME currently there's no currency data in this repo
-                    # after 2014, it is better to use 2014 than silently failing
-                    if year > 2014:
-                        year = 2014
-                    if None not in [currency, value, year]:
-                        out[transaction_type]["USD"][year] += get_USD_value(currency, value, year)
-        return out
-
     @returns_numberdictdict
     def count_budgets_by_type_by_year(self):
         out = defaultdict(lambda: defaultdict(int))
@@ -1950,26 +1924,6 @@ class ActivityStats(CommonSharedElements):
         if self.iati_identifier() in out:
             del out[self.iati_identifier()]
         return out
-
-    def _sum_transactions(self, transaction_type):
-        return sum(self.sum_transactions_by_type_by_year_usd().get(transaction_type, {}).get("USD", {}).values())
-
-    @memoize
-    def _sum_commitments_and_disbursements(self):
-        return (
-            self._sum_transactions("C")
-            + self._sum_transactions("2")
-            + self._sum_transactions("D")
-            + self._sum_transactions("3")
-        )
-
-    @returns_numberdict
-    def sum_commitments_and_disbursements_by_activity_id_usd(self):
-        sum_commitments_and_disbursements_usd = self._sum_commitments_and_disbursements()
-        if sum_commitments_and_disbursements_usd:
-            return {self.iati_identifier(): sum_commitments_and_disbursements_usd}
-        else:
-            return {}
 
     def _reporting_org_ref(self):
         """Reference for activity reporting organisation"""
@@ -2124,9 +2078,10 @@ class ActivityStats(CommonSharedElements):
         return out
 
     @returns_numberdict
+    @returns_numberdict
     def comprehensiveness_new_countries(self):
         # https://github.com/IATI/IATI-Stats/issues/191#issuecomment-5978052580
-        if self._sum_commitments_and_disbursements() > 100_000:
+        if self._roll_up_sum_commitments_and_disbursements() > 100_000:
             return {code: 1 for code in self.element.xpath("recipient-country/@code")}
         else:
             return {}
@@ -2542,7 +2497,7 @@ class PublisherStats(object):
         # These 2 by_publisher_id functions produce similar data to the invert
         # step, but we have to include them here to make that data available in
         # the AllDataStats step.
-        return {self.folder: self.aggregated["sum_commitments_and_disbursements_by_activity_id_usd"]}
+        return {self.folder: self.aggregated.get("sum_commitments_and_disbursements_by_activity_id_usd", {})}
 
     @returns_numberdictdict
     def iati_identifiers_by_publisher_id(self):

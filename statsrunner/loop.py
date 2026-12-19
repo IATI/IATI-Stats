@@ -4,6 +4,7 @@ import os
 import sys
 import traceback
 
+from collections import defaultdict
 from lxml import etree
 
 import statsrunner.aggregate
@@ -97,6 +98,13 @@ def process_file(*args):
                     element_stats.context = "in " + inputfile
                     element_stats.today = args.today
                     element_stats.folder = folder
+                    previous_pass_aggregated_publisher = defaultdict(dict)
+                    out_aggregated_publisher_folder = os.path.join(output_dir, "aggregated-publisher", folder)
+                    if os.path.exists(out_aggregated_publisher_folder):
+                        for jsonfile in os.listdir(out_aggregated_publisher_folder):
+                            with open(os.path.join(out_aggregated_publisher_folder, jsonfile)) as fp:
+                                previous_pass_aggregated_publisher[jsonfile.removesuffix(".json")] = json.load(fp)
+                    element_stats.previous_pass_aggregated_publisher = previous_pass_aggregated_publisher
                     yield call_stats(element_stats, args)
 
             def process_stats(FileStats, ElementStats, tagname=None):

@@ -18,8 +18,8 @@ mkdir -p $GITOUT_DIR/logs
 mkdir -p $GITOUT_DIR/commits
 mkdir -p $GITOUT_DIR/gitaggregate-dated
 
-# Run the helpers
-./helpers.sh
+## Run the helpers
+#./helpers.sh
 
 # Clear output directory
 echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Clearing output directory"
@@ -94,12 +94,17 @@ for commit in $commits; do
 
         # Run the stats commands and save output to log files
         echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Calculating stats (loop) for commit $commit"
-        python calculate_stats.py $@ --today "$commit_date" loop --data "$git_dataset_dir" > $GITOUT_DIR/logs/${commit}_loop.log
+        python calculate_stats.py --stats-module stats.dashboard_pass1 --today "$commit_date" loop --data "$git_dataset_dir" > $GITOUT_DIR/logs/${commit}_loop1.log
         echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Calculating stats (aggregate) for commit $commit"
-        python calculate_stats.py $@ --today "$commit_date" aggregate --reporting-orgs-metadata "$reporting_orgs_metadata" > $GITOUT_DIR/logs/${commit}_aggregate.log
+        python calculate_stats.py --stats-module stats.dashboard_pass1 --today "$commit_date" aggregate --reporting-orgs-metadata "$reporting_orgs_metadata" > $GITOUT_DIR/logs/${commit}_aggregate.log
+        echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Calculating stats (loop) for commit $commit"
+        python calculate_stats.py --stats-module stats.dashboard_pass2 --today "$commit_date" loop --data "$git_dataset_dir" > $GITOUT_DIR/logs/${commit}_loop2.log
+        echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Calculating stats (aggregate) for commit $commit"
+        python calculate_stats.py --stats-module stats.dashboard_pass2 --today "$commit_date" aggregate --reporting-orgs-metadata "$reporting_orgs_metadata" > $GITOUT_DIR/logs/${commit}_aggregate.log
+
         if [ $commit = $current_hash ]; then
             echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Calculating stats (invert) for commit $commit"
-            python calculate_stats.py $@ --today "$commit_date" invert > $GITOUT_DIR/logs/${commit}_invert.log
+            python calculate_stats.py --today "$commit_date" invert > $GITOUT_DIR/logs/${commit}_invert.log
         fi
 
         mkdir out/bulk-data-service-metadata/
@@ -115,7 +120,7 @@ for commit in $commits; do
         python statsrunner/gitaggregate-publisher.py dated
         echo "LOG: `date '+%Y-%m-%d %H:%M:%S'` - Calculating publisher stats that rely on history for $commit"
         mv $GITOUT_DIR/commits/$commit out
-        python calculate_stats.py aggregate-with-history
+        python calculate_stats.py --stats-module stats.dashboard_pass2 aggregate-with-history
         mv out $GITOUT_DIR/commits/$commit
         echo "$commit" >> $COMMIT_SKIP_FILE
         # If the commit is the latest commit then, move the resulting stats to the 'current' directory

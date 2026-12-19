@@ -123,7 +123,6 @@ def aggregate(args):
 
     for folder in folders:
         publisher_total = copy.deepcopy(blank)
-
         try:
             jsonfilefolders = os.listdir(os.path.join(base_folder, folder))
         except FileNotFoundError:
@@ -169,7 +168,8 @@ def aggregate(args):
                 os.mkdir(os.path.join(args.output, "aggregated-publisher", folder))
             except OSError:
                 pass
-            with open(os.path.join(args.output, "aggregated-publisher", folder, aggregate_name + ".json"), "w") as fp:
+            aggregated_publisher_filename = os.path.join(args.output, "aggregated-publisher", folder, aggregate_name + ".json")
+            with open(aggregated_publisher_filename, "w") as fp:
                 json.dump(common.sort_keys(aggregate), fp, indent=2, default=decimal_default)
 
     all_stats = stats_module.AllDataStats()
